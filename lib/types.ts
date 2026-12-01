@@ -1022,6 +1022,27 @@ export interface LidarrArtistSearchResult {
   remotePoster?: string;
 }
 
+// GET /album/lookup. Lidarr resolves a hit it already has to the local record,
+// so `id` (and `artistId`, `monitored`) are only meaningful when non-zero; a new
+// album comes back with id 0. `artist` is likewise the library artist (id > 0)
+// when it's already added, else the bare MusicBrainz metadata (id 0). Lookups
+// carry no statistics, so "has files" needs a follow-up GET /album.
+export interface LidarrAlbumSearchResult {
+  id?: number;
+  title: string;
+  disambiguation?: string;
+  overview?: string;
+  artistId?: number;
+  foreignAlbumId: string;
+  monitored?: boolean;
+  albumType?: string;
+  secondaryTypes?: string[];
+  releaseDate?: string;
+  images: LidarrImage[];
+  remoteCover?: string;
+  artist: LidarrArtistSearchResult & { id?: number };
+}
+
 // --- Bindery Types ---
 // Bindery is the Go successor to Readarr (books + audiobooks). Its route names
 // echo the *arr family but the payloads are its own, so none of the Lidarr /

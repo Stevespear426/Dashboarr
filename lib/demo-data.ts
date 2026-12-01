@@ -4364,6 +4364,7 @@ export function getDemoResponse(
       if (normalized === "/indexer/testall" || normalized === "/downloadclient/testall") return [];
       if (normalized === "/artist") return DEMO_LIDARR_ARTISTS;
       if (normalized === "/artist/lookup") return [];
+      if (normalized === "/album/lookup") return [];
       if (normalized === "/artist/:id") {
         const artistId = Number(basePath.split("/").pop());
         return DEMO_LIDARR_ARTISTS.find((a) => a.id === artistId) ?? DEMO_LIDARR_ARTISTS[0];

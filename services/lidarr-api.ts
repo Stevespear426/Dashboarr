@@ -8,6 +8,7 @@ import type {
   LidarrWantedMissing,
   LidarrImage,
   LidarrArtistSearchResult,
+  LidarrAlbumSearchResult,
   ArrQueueRemoveOptions,
   ArrDeleteOptions,
 } from "@/lib/types";
@@ -169,10 +170,46 @@ export function searchArtists(
   });
 }
 
+// Album lookup (MusicBrainz via Lidarr's metadata server). See
+// LidarrAlbumSearchResult for how library hits are marked.
+export function searchAlbumLookup(
+  term: string,
+  instanceId?: string,
+): Promise<LidarrAlbumSearchResult[]> {
+  return serviceRequest<LidarrAlbumSearchResult[]>("lidarr", "/album/lookup", {
+    params: { term },
+    instanceId,
+  });
+}
+
+// Library albums by MusicBrainz release-group id. Lidarr answers with an empty
+// list (not a 404) when the album isn't in the library.
+export function getAlbumsByForeignId(
+  foreignAlbumId: string,
+  instanceId?: string,
+): Promise<LidarrAlbum[]> {
+  return serviceRequest<LidarrAlbum[]>("lidarr", "/album", {
+    params: { foreignAlbumId },
+    instanceId,
+  });
+}
+
+// Library albums by id, with statistics. Lidarr binds the repeated
+// `albumIds=1&albumIds=2` form, which the scalar `params` map can't express, so
+// the query goes on the path (buildUrl appends any params with `&`).
+export function getAlbumsByIds(
+  albumIds: number[],
+  instanceId?: string,
+): Promise<LidarrAlbum[]> {
+  const query = albumIds.map((id) => `albumIds=${encodeURIComponent(id)}`).join("&");
+  return serviceRequest<LidarrAlbum[]>("lidarr", `/album?${query}`, { instanceId });
+}
+
 // --- Add Artist ---
 
-// Lidarr artist monitor strategy at add time. "all" monitors every album,
-// "future"/"latest"/"first" scope to subsets, "none" adds unmonitored.
+// Lidarr artist monitor strategy at add time (AddArtistOptions.Monitor), applied
+// once the first refresh has created the album records. "all" monitors every
+// album, "future"/"latest"/"first" scope to subsets, "none" monitors nothing.
 export type LidarrMonitorOption =
   | "all"
   | "future"
@@ -181,6 +218,10 @@ export type LidarrMonitorOption =
   | "first"
   | "latest"
   | "none";
+
+// Artist.MonitorNewItems: what happens to albums a later refresh discovers.
+// "new" only monitors releases newer than the artist's latest known album.
+export type LidarrNewItemMonitorOption = "all" | "none" | "new";
 
 export function addArtist(
   artist: {
@@ -192,6 +233,14 @@ export function addArtist(
     monitored?: boolean;
     searchForMissingAlbums?: boolean;
     monitor?: LidarrMonitorOption;
+    /** Omitted from the body when unset, so Lidarr keeps its own default ("all"). */
+    monitorNewItems?: LidarrNewItemMonitorOption;
+    /**
+     * MusicBrainz album ids to monitor. When non-empty Lidarr monitors exactly
+     * these and unmonitors the rest, regardless of `monitor`
+     * (AlbumMonitoredService.SetAlbumMonitoredStatus).
+     */
+    albumsToMonitor?: string[];
     tags?: number[];
   },
   instanceId?: string,
@@ -205,14 +254,174 @@ export function addArtist(
       metadataProfileId: artist.metadataProfileId,
       rootFolderPath: artist.rootFolderPath,
       monitored: artist.monitored ?? true,
+      ...(artist.monitorNewItems ? { monitorNewItems: artist.monitorNewItems } : {}),
       tags: artist.tags ?? [],
       addOptions: {
         monitor: artist.monitor ?? "all",
+        ...(artist.albumsToMonitor?.length
+          ? { albumsToMonitor: artist.albumsToMonitor }
+          : {}),
         searchForMissingAlbums: artist.searchForMissingAlbums ?? true,
       },
     }),
     instanceId,
   });
+}
+
+// --- Request a single album ---
+//
+// "I want this one album" without pulling in the discography. Two paths:
+//
+//   - Artist not in Lidarr: add it monitored, with no album monitored except
+//     this one (`albumsToMonitor`) and `monitorNewItems: "none"` so future
+//     releases don't download either. Lidarr creates the album records on an
+//     asynchronous refresh after the POST returns, so the search has to wait
+//     for the album to show up (see waitForAlbum).
+//   - Artist already in Lidarr: monitor just this album and search it. The
+//     artist's other albums and its monitorNewItems are left alone.
+
+export class LidarrAlbumNotFoundError extends Error {
+  constructor(
+    message: string,
+    /** True when the artist was added before the album failed to turn up. */
+    readonly artistAdded: boolean,
+  ) {
+    super(message);
+    this.name = "LidarrAlbumNotFoundError";
+  }
+}
+
+export interface WaitForAlbumOptions {
+  /** Total time spent waiting between polls before giving up. */
+  timeoutMs?: number;
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  /** Injected in tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Polls GET /album?foreignAlbumId= with exponential backoff until the album
+ * exists and is monitored, i.e. Lidarr has finished the post-add refresh and
+ * applied `albumsToMonitor`. Resolves with the album as last seen (it may still
+ * be unmonitored if the post-add step was slower than the timeout), or null if
+ * it never appeared: usually the artist's metadata profile excludes this
+ * release type, so Lidarr will never create it.
+ *
+ * The timeout counts the waits only, not request time, so tests stay
+ * deterministic with an injected sleep.
+ */
+export async function waitForAlbum(
+  foreignAlbumId: string,
+  {
+    timeoutMs = 30_000,
+    initialDelayMs = 500,
+    maxDelayMs = 4_000,
+    sleep = defaultSleep,
+  }: WaitForAlbumOptions = {},
+  instanceId?: string,
+): Promise<LidarrAlbum | null> {
+  let waited = 0;
+  let delay = initialDelayMs;
+  let lastSeen: LidarrAlbum | null = null;
+  for (;;) {
+    const [album] = await getAlbumsByForeignId(foreignAlbumId, instanceId);
+    if (album) {
+      lastSeen = album;
+      if (album.monitored) return album;
+    }
+    if (waited >= timeoutMs) return lastSeen;
+    const step = Math.min(delay, timeoutMs - waited);
+    await sleep(step);
+    waited += step;
+    delay = Math.min(delay * 2, maxDelayMs);
+  }
+}
+
+export interface RequestAlbumOptions {
+  /** The library artist's id, when the artist is already in Lidarr. */
+  existingArtistId?: number;
+  /** Used only when the artist has to be added. */
+  qualityProfileId?: number;
+  metadataProfileId?: number;
+  rootFolderPath?: string;
+  tags?: number[];
+  /** Send AlbumSearch once the album is monitored. */
+  searchNow: boolean;
+  wait?: WaitForAlbumOptions;
+}
+
+export interface RequestAlbumResult {
+  artistAdded: boolean;
+  /** Null only when the artist was just added and searchNow was off. */
+  albumId: number | null;
+  searched: boolean;
+}
+
+export async function requestAlbum(
+  album: LidarrAlbumSearchResult,
+  opts: RequestAlbumOptions,
+  instanceId?: string,
+): Promise<RequestAlbumResult> {
+  const { foreignAlbumId } = album;
+
+  if (opts.existingArtistId === undefined) {
+    if (
+      opts.qualityProfileId === undefined ||
+      opts.metadataProfileId === undefined ||
+      !opts.rootFolderPath
+    ) {
+      throw new Error("A quality profile, metadata profile and root folder are required");
+    }
+    await addArtist(
+      {
+        foreignArtistId: album.artist.foreignArtistId,
+        artistName: album.artist.artistName,
+        qualityProfileId: opts.qualityProfileId,
+        metadataProfileId: opts.metadataProfileId,
+        rootFolderPath: opts.rootFolderPath,
+        monitored: true,
+        monitorNewItems: "none",
+        monitor: "none",
+        albumsToMonitor: [foreignAlbumId],
+        searchForMissingAlbums: false,
+        tags: opts.tags,
+      },
+      instanceId,
+    );
+    // albumsToMonitor is applied by Lidarr itself, so without a search there
+    // is nothing left to wait for.
+    if (!opts.searchNow) return { artistAdded: true, albumId: null, searched: false };
+
+    const created = await waitForAlbum(foreignAlbumId, opts.wait, instanceId);
+    if (!created) {
+      throw new LidarrAlbumNotFoundError(
+        `${album.artist.artistName} was added, but Lidarr hasn't created "${album.title}" yet. ` +
+          "If it doesn't appear on the artist page, check that the metadata profile " +
+          "includes this release type.",
+        true,
+      );
+    }
+    // Post-add step slower than the timeout: monitor it ourselves. Lidarr's
+    // own pass sets the same flag when it lands, so the two can't disagree.
+    if (!created.monitored) await toggleAlbumMonitored(created.id, true, instanceId);
+    await searchAlbums([created.id], instanceId);
+    return { artistAdded: true, albumId: created.id, searched: true };
+  }
+
+  const [existing] = await getAlbumsByForeignId(foreignAlbumId, instanceId);
+  if (!existing) {
+    throw new LidarrAlbumNotFoundError(
+      `"${album.title}" isn't in Lidarr for ${album.artist.artistName}. ` +
+        "The artist's metadata profile may exclude this release type.",
+      false,
+    );
+  }
+  if (!existing.monitored) await toggleAlbumMonitored(existing.id, true, instanceId);
+  if (opts.searchNow) await searchAlbums([existing.id], instanceId);
+  return { artistAdded: false, albumId: existing.id, searched: opts.searchNow };
 }
 
 // --- Delete Artist ---
