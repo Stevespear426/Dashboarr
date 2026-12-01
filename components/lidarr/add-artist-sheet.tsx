@@ -11,7 +11,10 @@ import {
   useLidarrRootFolders,
   useLidarrTags,
 } from "@/hooks/use-lidarr";
-import type { LidarrMonitorOption } from "@/services/lidarr-api";
+import type {
+  LidarrMonitorOption,
+  LidarrNewItemMonitorOption,
+} from "@/services/lidarr-api";
 import type { LidarrArtistSearchResult } from "@/lib/types";
 
 interface AddArtistSheetProps {
@@ -20,16 +23,33 @@ interface AddArtistSheetProps {
   onClose: () => void;
 }
 
+// "None" leads: adding an artist shouldn't queue their whole discography
+// unless asked to. The artist itself is still added monitored (as Lidarr's own
+// UI does), so albums monitored later from the artist page do download.
 const MONITOR_OPTIONS: {
   value: LidarrMonitorOption;
   label: string;
   description: string;
 }[] = [
-  { value: "all", label: "All Albums", description: "Monitor every album" },
-  { value: "future", label: "Future Albums", description: "Only monitor new releases" },
-  { value: "missing", label: "Missing Albums", description: "Monitor albums without files" },
+  {
+    value: "none",
+    label: "None, I'll choose albums myself",
+    description: "Monitor albums individually from the artist page",
+  },
+  { value: "latest", label: "Latest Album", description: "Only the most recent release" },
+  { value: "future", label: "Future Releases Only", description: "Nothing released so far" },
+  { value: "missing", label: "Missing Albums", description: "Albums without files" },
   { value: "existing", label: "Existing Albums", description: "Only albums already on disk" },
-  { value: "none", label: "None", description: "Don't monitor" },
+  { value: "all", label: "All Albums", description: "Every album" },
+];
+
+const NEW_ITEM_OPTIONS: {
+  value: LidarrNewItemMonitorOption;
+  label: string;
+  description: string;
+}[] = [
+  { value: "none", label: "No", description: "New releases stay unmonitored" },
+  { value: "all", label: "Yes", description: "Monitor every album Lidarr discovers later" },
 ];
 
 export function AddArtistSheet({ result, visible, onClose }: AddArtistSheetProps) {
@@ -40,7 +60,9 @@ export function AddArtistSheet({ result, visible, onClose }: AddArtistSheetProps
   const addArtist = useAddArtist();
 
   const [metadataProfileId, setMetadataProfileId] = useState<number | undefined>();
-  const [monitor, setMonitor] = useState<LidarrMonitorOption>("all");
+  const [monitor, setMonitor] = useState<LidarrMonitorOption>("none");
+  const [monitorNewItems, setMonitorNewItems] =
+    useState<LidarrNewItemMonitorOption>("none");
 
   // Mirror AddMediaSheet's default resolution for Lidarr's extra Metadata
   // Profile picker: the instance's stored default (Settings → Add Defaults),
@@ -79,7 +101,11 @@ export function AddArtistSheet({ result, visible, onClose }: AddArtistSheetProps
       folders={folders}
       tags={tags ?? (tagsError ? [] : undefined)}
       isSubmitting={addArtist.isPending}
-      searchToggleDescription="Trigger a search for the artist's albums once added"
+      searchToggleLabel="Search for Missing Albums Now"
+      searchToggleDescription="Search for the monitored albums once the artist is added"
+      searchOnAddDefault={false}
+      // Nothing is monitored, so there would be nothing to search for.
+      hideSearchToggle={monitor === "none"}
       onSubmit={({ qualityProfileId, rootFolderPath, selectedTags, searchOnAdd }) => {
         if (!result || !effectiveMetadataProfileId) return;
         addArtist.mutate(
@@ -89,9 +115,10 @@ export function AddArtistSheet({ result, visible, onClose }: AddArtistSheetProps
             qualityProfileId,
             metadataProfileId: effectiveMetadataProfileId,
             rootFolderPath,
-            monitored: monitor !== "none",
+            monitored: true,
             searchForMissingAlbums: searchOnAdd,
             monitor,
+            monitorNewItems,
             tags: selectedTags,
           },
           {
@@ -118,6 +145,14 @@ export function AddArtistSheet({ result, visible, onClose }: AddArtistSheetProps
         value={monitor}
         options={MONITOR_OPTIONS}
         onChange={setMonitor}
+        containerClassName="mb-4"
+      />
+
+      <Select
+        label="Monitor New Releases"
+        value={monitorNewItems}
+        options={NEW_ITEM_OPTIONS}
+        onChange={setMonitorNewItems}
         containerClassName="mb-4"
       />
     </AddMediaSheet>

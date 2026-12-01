@@ -85,6 +85,19 @@ interface AddMediaSheetProps {
   children?: ReactNode;
   /** Optional toggle rendered after Quality Profile, before `children` (e.g. Sonarr's Season Folder). */
   searchToggleDescription: string;
+  /** Defaults to "Start Search on Add". */
+  searchToggleLabel?: string;
+  /**
+   * A fixed starting value for the search toggle. When set it replaces the
+   * remembered last-used value (and the add doesn't overwrite that value), for
+   * flows whose safe default must not be carried over from another add (Lidarr,
+   * where a search can mean a whole discography).
+   */
+  searchOnAddDefault?: boolean;
+  /** Hides the search toggle; onSubmit then reports `searchOnAdd: false`. */
+  hideSearchToggle?: boolean;
+  /** Which `images[]` entry is the artwork: "poster", or "cover" for an album. */
+  artworkCoverType?: string;
 }
 
 export function AddMediaSheet({
@@ -104,6 +117,10 @@ export function AddMediaSheet({
   onSubmit,
   children,
   searchToggleDescription,
+  searchToggleLabel = "Start Search on Add",
+  searchOnAddDefault,
+  hideSearchToggle = false,
+  artworkCoverType = "poster",
 }: AddMediaSheetProps) {
   const [qualityProfileId, setQualityProfileId] = useState<number | undefined>();
   const [rootFolderPath, setRootFolderPath] = useState<string | undefined>();
@@ -150,9 +167,10 @@ export function AddMediaSheet({
   const effectiveQualityProfileId = qualityProfileId ?? lastProfileId ?? defaultProfileId;
   const effectiveRootFolderPath = rootFolderPath ?? lastFolderPath ?? defaultFolderPath;
   const effectiveTags = selectedTags ?? validRememberedTags(lastUsed?.tags, tags);
-  const effectiveSearchOnAdd = searchOnAdd ?? lastUsed?.searchOnAdd ?? true;
+  const effectiveSearchOnAdd =
+    !hideSearchToggle && (searchOnAdd ?? searchOnAddDefault ?? lastUsed?.searchOnAdd ?? true);
 
-  const poster = result?.images.find((i) => i.coverType === "poster");
+  const poster = result?.images.find((i) => i.coverType === artworkCoverType);
   const { src: posterUrl, onError: onPosterError } = useServiceImage(poster, serviceId);
 
   // tags is undefined only when there is no list to show yet and no error (still
@@ -175,7 +193,8 @@ export function AddMediaSheet({
         rootFolderPath: rootFolderPath ?? lastUsed?.rootFolderPath,
         // Raw pick, not effectiveTags: see tagsToRemember (#402).
         tags: tagsToRemember(selectedTags, lastUsed?.tags),
-        searchOnAdd: effectiveSearchOnAdd,
+        searchOnAdd:
+          searchOnAddDefault === undefined ? effectiveSearchOnAdd : lastUsed?.searchOnAdd,
       });
     }
     onSubmit({
@@ -277,12 +296,14 @@ export function AddMediaSheet({
             className="my-3"
           />
 
-          <Toggle
-            label="Start Search on Add"
-            description={searchToggleDescription}
-            value={effectiveSearchOnAdd}
-            onValueChange={setSearchOnAdd}
-          />
+          {hideSearchToggle ? null : (
+            <Toggle
+              label={searchToggleLabel}
+              description={searchToggleDescription}
+              value={effectiveSearchOnAdd}
+              onValueChange={setSearchOnAdd}
+            />
+          )}
 
           {selectedFolder ? (
             <Text className="text-zinc-600 text-xs mt-4">
