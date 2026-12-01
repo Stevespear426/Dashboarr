@@ -13,7 +13,10 @@ import {
   getQueue,
   getAllWantedMissing,
   searchArtists,
+  searchAlbumLookup,
+  getAlbumsByIds,
   addArtist,
+  requestAlbum,
   deleteArtist,
   searchArtist,
   searchAlbums,
@@ -25,9 +28,10 @@ import {
   getQualityProfiles,
   getMetadataProfiles,
   getRootFolders,
+  type RequestAlbumOptions,
 } from "@/services/lidarr-api";
 import { toast, toastError } from "@/components/ui/toast";
-import type { LidarrArtist, LidarrAlbum } from "@/lib/types";
+import type { LidarrArtist, LidarrAlbum, LidarrAlbumSearchResult } from "@/lib/types";
 import { POLLING_INTERVALS } from "@/lib/constants";
 import { useInstanceTarget } from "@/hooks/use-instance-target";
 import { useArrTags } from "@/hooks/use-arr-tags";
@@ -115,6 +119,50 @@ export function useLidarrSearch(term: string, instanceId?: string) {
     enabled: enabled && term.length >= 2 && !!id,
     // See useRadarrSearch: hold the last results while the next term loads (#304).
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useLidarrAlbumLookup(term: string, instanceId?: string) {
+  const { instanceId: id, enabled } = useInstanceTarget("lidarr", instanceId);
+  return useQuery({
+    queryKey: ["lidarr", id, "albumLookup", term],
+    queryFn: () => searchAlbumLookup(term, id ?? undefined),
+    enabled: enabled && term.length >= 2 && !!id,
+    placeholderData: keepPreviousData,
+  });
+}
+
+// Statistics for the album-lookup hits that are already in the library (the
+// lookup itself carries none). Ids are sorted so the key is order-independent.
+export function useLidarrAlbumsByIds(albumIds: number[], instanceId?: string) {
+  const { instanceId: id, enabled } = useInstanceTarget("lidarr", instanceId);
+  const sorted = [...albumIds].sort((a, b) => a - b);
+  return useQuery({
+    queryKey: ["lidarr", id, "albumsByIds", sorted],
+    queryFn: () => getAlbumsByIds(sorted, id ?? undefined),
+    enabled: enabled && sorted.length > 0 && !!id,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useRequestAlbum(instanceId?: string) {
+  const queryClient = useQueryClient();
+  const { instanceId: id } = useInstanceTarget("lidarr", instanceId);
+  return useMutation({
+    mutationFn: ({
+      album,
+      ...opts
+    }: { album: LidarrAlbumSearchResult } & RequestAlbumOptions) =>
+      requestAlbum(album, opts, id ?? undefined),
+    // Settled, not success: a timeout after the artist was added still changed
+    // the library.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["lidarr", id, "artists"] });
+      queryClient.invalidateQueries({ queryKey: ["lidarr", id, "albums"] });
+      queryClient.invalidateQueries({ queryKey: ["lidarr", id, "album"] });
+      queryClient.invalidateQueries({ queryKey: ["lidarr", id, "albumLookup"] });
+      queryClient.invalidateQueries({ queryKey: ["lidarr", id, "albumsByIds"] });
+    },
   });
 }
 

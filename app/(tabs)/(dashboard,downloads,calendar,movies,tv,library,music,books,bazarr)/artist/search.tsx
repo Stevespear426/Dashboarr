@@ -7,16 +7,49 @@ import { BackHeader } from "@/components/common/back-header";
 import { ErrorBanner } from "@/components/common/error-banner";
 import { TextInput } from "@/components/ui/text-input";
 import { EmptyState } from "@/components/ui/empty-state";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { AddArtistSheet } from "@/components/lidarr/add-artist-sheet";
+import { RequestAlbumSheet } from "@/components/lidarr/request-album-sheet";
 import { ArrLibraryRow } from "@/components/search/arr-library-row";
 import { LidarrSearchRow } from "@/components/search/lidarr-search-row";
-import { useLidarrSearchRows } from "@/hooks/use-arr-search-rows";
+import { LidarrAlbumSearchResultRow } from "@/components/search/lidarr-album-search-row";
+import { useLidarrAlbumSearchRows, useLidarrSearchRows } from "@/hooks/use-arr-search-rows";
+import type { LidarrAlbumSearchRow } from "@/lib/lidarr-album-search";
 import type { LidarrArtistSearchResult } from "@/lib/types";
 
+type SearchMode = "artists" | "albums";
+
+const MODE_OPTIONS = [
+  { value: "artists", label: "Artists" },
+  { value: "albums", label: "Albums" },
+] as const;
+
 export default function ArtistSearchScreen() {
-  const router = useRouter();
   const { q } = useLocalSearchParams<{ q?: string }>();
   const [query, setQuery] = useState(q ?? "");
+  const [mode, setMode] = useState<SearchMode>("artists");
+
+  return (
+    <ScreenWrapper>
+      <BackHeader title={mode === "albums" ? "Search Albums" : "Search Artists"} />
+
+      <SegmentedControl options={MODE_OPTIONS} value={mode} onChange={setMode} className="mb-3" />
+
+      <TextInput
+        placeholder={mode === "albums" ? "Search for an album..." : "Search for an artist..."}
+        value={query}
+        onChangeText={setQuery}
+        autoFocus
+        containerClassName="mb-4"
+      />
+
+      {mode === "albums" ? <AlbumResults query={query} /> : <ArtistResults query={query} />}
+    </ScreenWrapper>
+  );
+}
+
+function ArtistResults({ query }: { query: string }) {
+  const router = useRouter();
   // Artists already in Lidarr match locally and render on the keystroke; only the
   // MusicBrainz lookup underneath waits on the network (#304).
   const { rows, isLoading, isError, error } = useLidarrSearchRows(query);
@@ -25,17 +58,7 @@ export default function ArtistSearchScreen() {
   );
 
   return (
-    <ScreenWrapper>
-      <BackHeader title="Search Artists" />
-
-      <TextInput
-        placeholder="Search for an artist..."
-        value={query}
-        onChangeText={setQuery}
-        autoFocus
-        containerClassName="mb-4"
-      />
-
+    <>
       {isLoading && <Text className="text-zinc-500 mb-3">Searching...</Text>}
 
       {/* The lookup can fail while library matches still render, so the failure
@@ -79,6 +102,45 @@ export default function ArtistSearchScreen() {
         visible={advancedTarget !== null}
         onClose={() => setAdvancedTarget(null)}
       />
-    </ScreenWrapper>
+    </>
+  );
+}
+
+function AlbumResults({ query }: { query: string }) {
+  const router = useRouter();
+  const { rows, isLoading, isError, error } = useLidarrAlbumSearchRows(query);
+  const [requestTarget, setRequestTarget] = useState<LidarrAlbumSearchRow | null>(null);
+
+  return (
+    <>
+      {isLoading && <Text className="text-zinc-500 mb-3">Searching...</Text>}
+
+      {isError && (
+        <ErrorBanner error={error} title="Couldn't search Lidarr" className="mb-4" />
+      )}
+
+      {!isLoading && !isError && rows.length === 0 && query.trim().length >= 2 && (
+        <EmptyState title="No results" message={`No albums found for "${query}"`} />
+      )}
+
+      {rows.length > 0 && (
+        <View className="gap-3">
+          {rows.map((row) => (
+            <LidarrAlbumSearchResultRow
+              key={row.key}
+              row={row}
+              onRequest={() => setRequestTarget(row)}
+              onOpenExisting={(albumId) => router.push(`/album/${albumId}`)}
+            />
+          ))}
+        </View>
+      )}
+
+      <RequestAlbumSheet
+        row={requestTarget}
+        visible={requestTarget !== null}
+        onClose={() => setRequestTarget(null)}
+      />
+    </>
   );
 }

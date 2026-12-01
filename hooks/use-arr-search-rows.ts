@@ -1,6 +1,11 @@
 import { useMemo } from "react";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { useLidarrArtists, useLidarrSearch } from "@/hooks/use-lidarr";
+import {
+  useLidarrAlbumLookup,
+  useLidarrAlbumsByIds,
+  useLidarrArtists,
+  useLidarrSearch,
+} from "@/hooks/use-lidarr";
 import { useBinderyAuthors, useBinderyAuthorSearch } from "@/hooks/use-bindery";
 import { useRadarrMovies, useRadarrSearch } from "@/hooks/use-radarr";
 import { useSonarrSearch, useSonarrSeries } from "@/hooks/use-sonarr";
@@ -12,6 +17,11 @@ import {
   type LibraryMatchFields,
 } from "@/lib/library-search";
 import { binderyImageSource } from "@/lib/bindery-normalize";
+import {
+  buildAlbumSearchRows,
+  libraryAlbumIds,
+  type LidarrAlbumSearchRow,
+} from "@/lib/lidarr-album-search";
 import type {
   BinderyAuthor,
   BinderyAuthorSearchResult,
@@ -284,6 +294,40 @@ export function useLidarrSearchRows(
   const lookup = useLidarrSearch(debounced);
   const { data: library } = useLidarrArtists();
   return useArrSearchRows(query, debounced, library, lookup, LIDARR_SEARCH_ADAPTER, limit);
+}
+
+// Albums mode of the Lidarr search screen. Not built on useArrSearchRows: the
+// album lookup already flags library hits itself (see lib/lidarr-album-search),
+// so ranking needs no local index, just statistics for those hits.
+export function useLidarrAlbumSearchRows(query: string): {
+  rows: LidarrAlbumSearchRow[];
+  isLoading: boolean;
+  isError: boolean;
+  error: unknown;
+} {
+  const trimmed = query.trim();
+  const debounced = useDebouncedValue(trimmed, DEBOUNCE_MS);
+  const lookup = useLidarrAlbumLookup(debounced);
+  const { data: artists } = useLidarrArtists();
+  const results = debounced.length >= MIN_QUERY ? lookup.data : undefined;
+  const ids = useMemo(() => libraryAlbumIds(results), [results]);
+  const { data: libraryAlbums } = useLidarrAlbumsByIds(ids);
+
+  const artistIdByForeignId = useMemo(
+    () => new Map((artists ?? []).map((a) => [a.foreignArtistId, a.id])),
+    [artists],
+  );
+  const rows = useMemo(
+    () => buildAlbumSearchRows(results, libraryAlbums, artistIdByForeignId),
+    [results, libraryAlbums, artistIdByForeignId],
+  );
+
+  return {
+    rows,
+    isLoading: isLookupPending(trimmed, debounced, lookup.isFetching),
+    isError: lookup.isError,
+    error: lookup.error,
+  };
 }
 
 // Bindery's library entity is an author, like Lidarr's artist. Two differences
